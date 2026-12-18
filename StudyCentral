@@ -1,0 +1,757 @@
+from customtkinter import filedialog
+import customtkinter as ctk
+import os
+import pygame as pg
+import tkinter as tk
+from mutagen import File
+import wave
+import json
+
+ctk.set_appearance_mode("system")
+ctk.set_default_color_theme("dark-blue")
+
+
+class MainInterface:
+
+    def __init__(self):
+        self.root = ctk.CTk()
+        self.root.title("AudioCentral")
+        self.root.geometry("1000x500")
+
+        pg.mixer.init()
+
+        self.root.protocol(
+            "WM_DELETE_WINDOW",
+            self.closeProgram
+        )
+
+        self.fileSelection = None
+        self.isPaused = False
+        self.totalDuration = 0
+        self.progressJob = None
+        self.playlistsActive = []
+        self.dragShadow = None
+        self.isDragging = False
+        self.playOffset = 0.0
+        self.bookmarks = {}
+        self.playlistPaths = {}
+        self.songPaths = []
+        self.bookmarks = {}
+        self.playlistPaths = {}
+        self.songPaths = []
+        self.saveFile = "audiocentralData.json"
+
+        placeholderFrame = ctk.CTkFrame(
+            self.root,
+            width=250,
+            height=200
+        )
+
+        placeholderFrame.pack(
+            side="left",
+            fill="y",
+            padx=5,
+            pady=5
+        )
+
+        placeholderFrame.pack_propagate(False)
+
+        placeButtonFrame = ctk.CTkFrame(
+            placeholderFrame,
+            fg_color="transparent",
+            bg_color="transparent"
+        )
+
+        placeButtonFrame.pack(
+            side="top",
+            fill="x"
+        )
+
+        makePlaylistButton = ctk.CTkButton(
+            placeButtonFrame,
+            width=30,
+            height=30,
+            text="+",
+            command=self.makePlaylist,
+        )
+
+        makePlaylistButton.pack(
+            side=ctk.LEFT,
+            pady=10,
+            expand=True
+        )
+
+        importButton = ctk.CTkButton(
+            placeButtonFrame,
+            width=30,
+            height=30,
+            text="Import File",
+            command=self.loadFile,
+        )
+
+        importButton.pack(
+            side=ctk.LEFT,
+            expand=True
+        )
+
+        self.playlistFrame = ctk.CTkScrollableFrame(
+            placeholderFrame,
+            width=250,
+            height=150
+        )
+
+        self.playlistFrame.pack(
+            side="bottom",
+            fill="both",
+            pady=5,
+            padx=5,
+            expand=True
+        )
+
+        infoFrame = ctk.CTkFrame(
+            self.root,
+            width=250,
+            height=200
+        )
+
+        infoFrame.pack(
+            fill="y",
+            side="right",
+            padx=5
+        )
+
+        songCover = ctk.CTkFrame(
+            infoFrame,
+            width=200,
+            height=300,
+            fg_color='transparent'
+        )
+
+        songCover.pack(
+            padx=40,
+            pady=40
+        )
+
+        self.songName = ctk.CTkLabel(
+            infoFrame,
+            text="file name"
+        )
+
+        self.songName.pack(
+            padx=5,
+            pady=5
+        )
+
+        self.bookmarkList = tk.Listbox(
+            infoFrame,
+            height=5,
+            bg="#2b2b2b",
+            fg="white",
+            selectbackground="#1f538d",
+            highlightthickness=1,
+            highlightbackground="#444444",
+            relief="flat",
+        )
+
+        self.bookmarkList.pack(
+            fill="x",
+            padx=20,
+            pady=10
+        )
+
+        self.bookmarkList.bind("<Double-Button-1>", self.jumpToBookmark)
+
+        songFrame = ctk.CTkFrame(
+            self.root,
+            width=275,
+            height=200
+        )
+
+        songFrame.pack(
+            fill="x",
+            side="bottom",
+            pady=5
+        )
+
+        songFrame.pack_propagate(False)
+
+        self.isScrubbing = False
+
+        self.progressBar = ctk.CTkSlider(
+            songFrame,
+            from_=0,
+            to=1,
+            height=14,
+            command=self.onScrubMove,
+        )
+        self.progressBar.pack(
+            fill="x",
+            padx=5,
+            pady=(20, 5)
+        )
+
+        self.progressBar.set(0)
+        self.progressBar.bind("<ButtonPress-1>", self.onScrubStart)
+        self.progressBar.bind("<ButtonRelease-1>", self.onScrubEnd)
+
+        self.timeLabel = ctk.CTkLabel(
+            songFrame,
+            text="00:00 / 00:00"
+        )
+
+        self.timeLabel.pack(pady=(0, 5))
+
+        replayButton = ctk.CTkButton(
+            songFrame,
+            width=30,
+            height=30,
+            text="<<",
+            command=self.replayFile
+        )
+
+        replayButton.pack(
+            side=ctk.LEFT,
+            pady=20,
+            expand=True
+        )
+
+        self.startButton = ctk.CTkButton(
+            songFrame,
+            width=30,
+            height=30,
+            text=">",
+            command=self.playFile
+        )
+
+        self.startButton.pack(
+            side=ctk.LEFT,
+            pady=20,
+            expand=True
+        )
+
+        fastForwardButton = ctk.CTkButton(
+            songFrame,
+            width=30,
+            height=30,
+            text=">>",
+            command=self.nextBookmark
+        )
+
+        fastForwardButton.pack(
+            side=ctk.LEFT,
+            pady=20,
+            expand=True
+        )
+
+        bookmarkButton = ctk.CTkButton(
+            songFrame,
+            width=30,
+            height=30,
+            text="+",
+            command = self.addBookmark
+        )
+
+        bookmarkButton.pack(
+            side=ctk.LEFT,
+            pady=20,
+            expand=True
+        )
+
+        self.loadAppData()
+
+    def getDuration(self, path):
+        try:
+            audioInfo = File(path)
+            if audioInfo and audioInfo.info and hasattr(audioInfo.info, "length"):
+                return float(audioInfo.info.length)
+        except Exception as e:
+            print(f"Duration error: {e}")
+
+        if path.lower().endswith(".wav"):
+            with wave.open(path, "rb") as wf:
+                return wf.getnframes() / float(wf.getframerate())
+        return 0.0
+
+    def loadFile(self):
+        filePath = filedialog.askopenfilename(
+            title="Select File",
+            filetypes=[
+                ("Audio Files", "*.mp3 *.wav *.ogg"),
+                ("All Files", "*.*"),
+            ],
+        )
+        if not filePath:
+            return
+        filePath = os.path.normpath(filePath)
+        try:
+            self.fileSelection = filePath
+            self.totalDuration = self.getDuration(filePath)
+            pg.mixer.music.load(self.fileSelection)
+
+            filename = os.path.basename(filePath)
+            self.songName.configure(text=filename)
+            self.progressBar.set(0)
+            self.timeLabel.configure(
+                text=f"00:00 / {self.formatTime(self.totalDuration)}"
+            )
+
+            selectSongButton = ctk.CTkButton(
+                self.playlistFrame,
+                text=filename,
+                anchor="w",
+                fg_color="transparent",
+            )
+            selectSongButton.pack(fill="x", padx=5, pady=2)
+            self.songPaths = []
+            self.startButton.configure(state=ctk.NORMAL)
+            self.makeDraggable(selectSongButton, filePath)
+        except Exception as e:
+            print(f"Error: {e}")
+
+    def selectPlay(self, path):
+        try:
+            normPath = os.path.normpath(path)
+            self.fileSelection = normPath
+            self.totalDuration = self.getDuration(normPath)
+            self.playOffset = 0.0
+            self.isPaused = False
+
+            self.songName.configure(text=os.path.basename(normPath))
+            self.progressBar.set(0)
+            self.timeLabel.configure(
+                text=f"00:00 / {self.formatTime(self.totalDuration)}"
+            )
+            self.refreshBookmarkList()
+
+            pg.mixer.music.load(normPath)
+            pg.mixer.music.play()
+            self.startProgressLoop()
+        except Exception as e:
+            print(f"Error switching track: {e}")
+
+    def playFile(self):
+        if not self.fileSelection:
+            return
+
+        if not pg.mixer.music.get_busy() and not self.isPaused:
+            pg.mixer.music.play()
+            self.startProgressLoop()
+        elif pg.mixer.music.get_busy() and not self.isPaused:
+            pg.mixer.music.pause()
+            self.isPaused = True
+        elif self.isPaused:
+            pg.mixer.music.unpause()
+            self.isPaused = False
+            self.startProgressLoop()
+
+    def replayFile(self):
+        if not self.fileSelection:
+            return
+
+        pg.mixer.music.load(self.fileSelection)
+        pg.mixer.music.play()
+
+        self.playOffset = 0.0
+        self.isPaused = False
+        self.progressBar.set(0)
+        self.timeLabel.configure(
+            text=f"00:00 / {self.formatTime(self.totalDuration)}"
+        )
+        self.startProgressLoop()
+
+    def makePlaylist(self):
+        displayPlaylist = tk.Listbox(
+            self.playlistFrame,
+            height=6,
+            bg="#2b2b2b",
+            fg="white",
+            selectbackground="#1f538d",
+            highlightthickness=1,
+            highlightbackground="#444444",
+            relief="flat",
+        )
+        displayPlaylist.pack(fill="x", padx=5, pady=5)
+        self.playlistsActive.append(displayPlaylist)
+        self.playlistPaths[displayPlaylist] = []
+        displayPlaylist.bind("<Double-Button-1>",lambda e, lb=displayPlaylist: self.playFromPlaylist(lb),)
+        self.saveAppData()
+
+    def playFromPlaylist(self, listbox):
+        selection = listbox.curselection()
+        if not selection:
+            return
+        path = self.playlistPaths[listbox][selection[0]]
+        self.selectPlay(path)
+
+    def makeDraggable(self, button, file_path):
+        targets = [button] + button.winfo_children()
+        for widget in targets:
+            widget.bind(
+                "<ButtonPress-1>",
+                lambda e, b=button: self.on_drag_start(e, b),
+            )
+            widget.bind(
+                "<B1-Motion>", lambda e, b=button: self.on_drag_motion(e, b)
+            )
+            widget.bind(
+                "<ButtonRelease-1>",
+                lambda e, b=button, p=file_path: self.on_drag_release(e, b, p),
+            )
+
+    def on_drag_start(self, event, button):
+        self.isDragging = False
+        self._start_x_root = event.x_root
+        self._start_y_root = event.y_root
+
+    def on_drag_motion(self, event, button):
+        if (
+            abs(event.x_root - self._start_x_root) > 5
+            or abs(event.y_root - self._start_y_root) > 5
+        ):
+            self.isDragging = True
+
+        if self.isDragging:
+            if self.dragShadow is None:
+                self.dragShadow = ctk.CTkLabel(
+                    self.root,
+                    text=button.cget("text"),
+                    fg_color="#1f538d",
+                    corner_radius=6,
+                    padx=10,
+                    pady=4,
+                )
+            scale = ctk.ScalingTracker.get_widget_scaling(self.root)
+            x = (event.x_root - self.root.winfo_rootx()) / scale + 8
+            y = (event.y_root - self.root.winfo_rooty()) / scale + 8
+            self.dragShadow.place(x=x, y=y)
+            self.dragShadow.lift()
+
+    def on_drag_release(self, event, button, file_path):
+        file_path = os.path.normpath(file_path)
+        if self.dragShadow is not None:
+            self.dragShadow.destroy()
+            self.dragShadow = None
+
+        if not self.isDragging:
+            self.selectPlay(file_path)
+            return
+
+        self.isDragging = False
+        drop_x = event.x_root
+        drop_y = event.y_root
+
+        for playlist in self.playlistsActive:
+            if not playlist.winfo_ismapped():
+                continue
+
+            left = playlist.winfo_rootx()
+            top = playlist.winfo_rooty()
+            right = left + playlist.winfo_width()
+            bottom = top + playlist.winfo_height()
+
+            if left <= drop_x <= right and top <= drop_y <= bottom:
+                playlist.insert(tk.END, button.cget("text"))
+                self.playlistPaths[playlist].append(file_path)
+                if file_path in self.songPaths:
+                    self.songPaths.remove(file_path)
+                button.destroy()
+                self.saveAppData()
+                break
+
+    def formatTime(self, seconds):
+        mins, secs = divmod(int(seconds), 60)
+        return f"{mins:02}:{secs:02}"
+
+    def startProgressLoop(self):
+        if self.progressJob is not None:
+            self.root.after_cancel(self.progressJob)
+        self.updateProgress()
+
+    def updateProgress(self):
+        if not self.isPaused and pg.mixer.music.get_busy():
+            if not self.isScrubbing:
+                currentTime = self.getCurrentTime()
+                if self.totalDuration > 0:
+                    progress = min(currentTime / self.totalDuration, 1.0)
+                    self.progressBar.set(progress)
+
+                self.timeLabel.configure(
+                    text=f"{self.formatTime(currentTime)} / {self.formatTime(self.totalDuration)}"
+                )
+            self.progressJob = self.root.after(100, self.updateProgress)
+        elif not self.isPaused and not pg.mixer.music.get_busy():
+            self.progressBar.set(1.0)
+            self.playOffset = 0.0
+            self.progressJob = None
+
+    def getCurrentTime(self):
+        if not pg.mixer.music.get_busy() and not self.isPaused:
+            return self.playOffset
+        return self.playOffset + (pg.mixer.music.get_pos() / 1000.0)
+
+    def addBookmark(self):
+        if not self.fileSelection:
+            return
+
+        current = round(self.getCurrentTime(), 2)
+        track_marks = self.bookmarks.setdefault(self.fileSelection, [])
+
+
+        if any(abs(t - current) < 1.0 for t in track_marks):
+            return
+
+        track_marks.append(current)
+        track_marks.sort()
+
+        self.refreshBookmarkList()
+        self.saveAppData()
+
+    def refreshBookmarkList(self):
+        self.bookmarkList.delete(0, tk.END)
+        for timestamp in self.bookmarks.get(self.fileSelection, []):
+            self.bookmarkList.insert(tk.END, f"Bookmark — {self.formatTime(timestamp)}")
+
+    def jumpToBookmark(self, event):
+        selection = self.bookmarkList.curselection()
+        if not selection or not self.fileSelection:
+            return
+
+        index = selection[0]
+        target_time = self.bookmarks[self.fileSelection][index]
+        self.seekTo(target_time)
+
+    def seekTo(self, seconds):
+        if not self.fileSelection:
+            return
+
+        self.playOffset = seconds
+        pg.mixer.music.play(start=seconds)
+        self.isPaused = False
+        self.startProgressLoop()
+
+    def onScrubStart(self, event):
+        if self.fileSelection:
+            self.isScrubbing = True
+
+    def onScrubMove(self, value):
+        if self.isScrubbing and self.totalDuration > 0:
+            preview_time = float(value) * self.totalDuration
+            self.timeLabel.configure(
+                text=f"{self.formatTime(preview_time)} / {self.formatTime(self.totalDuration)}"
+            )
+
+    def onScrubEnd(self, event):
+        if not self.fileSelection or self.totalDuration <= 0:
+            self.isScrubbing = False
+            return
+
+        target_seconds = self.progressBar.get() * self.totalDuration
+        self.isScrubbing = False
+        self.seekTo(target_seconds)
+
+    def nextBookmark(self):
+        if not self.fileSelection:
+            return
+
+        track_marks = self.bookmarks.get(self.fileSelection, [])
+        if not track_marks:
+            return
+
+        current = self.getCurrentTime()
+
+        for index, timestamp in enumerate(track_marks):
+            if timestamp > current + 0.5:
+                self.bookmarkList.selection_clear(0, tk.END)
+                self.bookmarkList.selection_set(index)
+                self.bookmarkList.see(index)
+                self.seekTo(timestamp)
+                return
+
+        self.playNextSong()
+
+    def playNextSong(self):
+        for playlist, paths in self.playlistPaths.items():
+            if self.fileSelection in paths:
+                idx = paths.index(self.fileSelection)
+                if idx + 1 < len(paths):
+                    playlist.selection_clear(0, tk.END)
+                    playlist.selection_set(idx + 1)
+                    playlist.see(idx + 1)
+                    self.selectPlay(paths[idx + 1])
+                return
+
+        if self.fileSelection in self.songPaths:
+            idx = self.songPaths.index(self.fileSelection)
+            if idx + 1 < len(self.songPaths):
+                self.selectPlay(self.songPaths[idx + 1])
+
+    def saveAppData(self):
+        data = {
+            "songPaths": self.songPaths,
+            "playlists": [
+                paths for paths in self.playlistPaths.values()
+            ],
+            "bookmarks": self.bookmarks,
+            "lastSong": self.fileSelection
+        }
+
+        try:
+            with open(self.saveFile, "w") as f:
+                json.dump(data, f, indent=4)
+            print("Data saved successfully!")
+
+        except Exception as e:
+            print(f"Save error: {e}")
+
+    def loadAppData(self):
+        if not os.path.exists(self.saveFile):
+            return
+
+        try:
+            with open(self.saveFile, "r") as f:
+                data = json.load(f)
+
+            self.songPaths = []
+
+            for path in data.get("songPaths", []):
+                if os.path.exists(path):
+                    self.songPaths.append(path)
+                    self.createSongButton(path)
+
+            self.bookmarks = data.get("bookmarks", {})
+
+            for saved_paths in data.get("playlists", []):
+                displayPlaylist = tk.Listbox(
+                    self.playlistFrame,
+                    height=6,
+                    bg="#2b2b2b",
+                    fg="white",
+                    selectbackground="#1f538d",
+                    highlightthickness=1,
+                    highlightbackground="#444444",
+                    relief="flat"
+                )
+
+                displayPlaylist.pack(
+                    fill="x", padx=5, pady=5
+                )
+
+                valid_paths = []
+
+                for path in saved_paths:
+                    if os.path.exists(path):
+                        displayPlaylist.insert(
+                            tk.END, os.path.basename(path)
+                        )
+                        valid_paths.append(path)
+
+                self.playlistsActive.append(displayPlaylist)
+                self.playlistPaths[displayPlaylist] = valid_paths
+
+                displayPlaylist.bind(
+                    "<Double-Button-1>",
+                    lambda e, lb=displayPlaylist:
+                    self.playFromPlaylist(lb)
+                )
+
+            lastSong = data.get("lastSong")
+
+            if lastSong and os.path.exists(lastSong):
+                self.fileSelection = lastSong
+                self.totalDuration = self.getDuration(lastSong)
+                self.songName.configure(
+                    text=os.path.basename(lastSong)
+                )
+                self.refreshBookmarkList()
+
+            print("Data loaded successfully!")
+
+        except Exception as e:
+            print(f"Load error: {e}")
+
+    def loadFile(self):
+        filePath = filedialog.askopenfilename(
+            title="Select File",
+            filetypes=[
+                ("Audio Files", "*.mp3 *.wav *.ogg"),
+                ("All Files", "*.*"),
+            ],
+        )
+        if not filePath:
+            return
+
+        filePath = os.path.normpath(filePath)
+        normalized_existing = [os.path.normpath(p).lower() for p in self.songPaths]
+
+        try:
+            self.fileSelection = filePath
+            self.totalDuration = self.getDuration(filePath)
+            pg.mixer.music.load(self.fileSelection)
+
+            filename = os.path.basename(filePath)
+            self.songName.configure(text=filename)
+            self.progressBar.set(0)
+            self.timeLabel.configure(
+                text=f"00:00 / {self.formatTime(self.totalDuration)}"
+            )
+
+            if filePath.lower() not in normalized_existing:
+                self.songPaths.append(filePath)
+                self.createSongButton(filePath)
+                self.saveAppData()
+
+            self.startButton.configure(state=ctk.NORMAL)
+        except Exception as e:
+            print(f"Load error: {e}")
+
+    def createSongButton(self, path):
+        filename = os.path.basename(path)
+        selectSongButton = ctk.CTkButton(
+            self.playlistFrame,
+            text=filename,
+            anchor="w",
+            fg_color="transparent",
+            command=lambda p=path: self.selectPlay(p)
+        )
+        selectSongButton.pack(fill="x", padx=5, pady=2)
+        self.makeDraggable(selectSongButton, path)
+
+    def loadAppData(self):
+        if not os.path.exists(self.saveFile):
+            return
+        try:
+            for widget in self.playlistFrame.winfo_children():
+                widget.destroy()
+
+            with open(self.saveFile, "r") as f:
+                data = json.load(f)
+
+            raw_paths = data.get("songPaths", [])
+            self.songPaths = []
+            seen = set()
+            for p in raw_paths:
+                norm = os.path.normpath(p)
+                if norm.lower() not in seen and os.path.exists(norm):
+                    seen.add(norm.lower())
+                    self.songPaths.append(norm)
+                    self.createSongButton(norm)
+
+            self.playlistPaths = data.get("playlistPaths", {})
+            self.bookmarks = data.get("bookmarks", {})
+        except Exception as e:
+            print(f"Load error: {e}")
+
+    def closeProgram(self):
+        self.saveAppData()
+
+        pg.mixer.music.stop()
+        pg.mixer.quit()
+
+        self.root.destroy()
+
+        self.loadAppData()
+
+
+if __name__ == "__main__":
+    app = MainInterface()
+    app.root.mainloop()
